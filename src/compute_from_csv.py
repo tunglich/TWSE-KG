@@ -111,7 +111,8 @@ def supply_edge_weights(supp: pd.DataFrame, *, blank_weight="median",
     ``w``.  ``blank_weight`` is used for blank/unparsed shares: ``"median"``
     (default) = median of the parsed numeric shares, ``"legacy"`` = 0.5, or a
     float.  ``dedupe="max"`` keeps one row per (source, target) pair with the
-    largest weight; ``None`` keeps duplicates (csr_matrix would then sum them).
+    largest weight, preferring rows with a stated share over imputed
+    ones; ``None`` keeps duplicates (csr_matrix would then sum them).
     """
     supp = supp.copy()
     supp["source"] = supp["source"].astype(str).str.strip().str.zfill(4)
@@ -131,8 +132,12 @@ def supply_edge_weights(supp: pd.DataFrame, *, blank_weight="median",
     out = pd.concat([supp, parsed.drop(columns=["raw"])], axis=1)
     out["w"] = w
     if dedupe == "max":
-        out = (out.sort_values("w", ascending=False)
+        # Rows with a stated share (number, tier or not-revenue) beat imputed
+        # blank/unparsed rows; among those, the largest weight wins.
+        out["_known"] = ~out["parse_status"].isin(["blank", "unparsed", "qualitative"])
+        out = (out.sort_values(["_known", "w"], ascending=False)
                   .drop_duplicates(["source", "target"], keep="first")
+                  .drop(columns="_known")
                   .sort_index())
     return out
 

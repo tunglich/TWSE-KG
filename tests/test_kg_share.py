@@ -51,3 +51,21 @@ def test_weights():
     assert share_weight(parse_share("約 1% (其他)")) == pytest.approx(0.05)  # floor
     assert share_weight(parse_share("重要通路")) == pytest.approx(0.25)
     assert share_weight(parse_share("N/A (轉投資)")) == pytest.approx(0.05)
+
+
+def test_empty_column_has_schema():
+    from lib.kg_share import parse_share_column
+    df = parse_share_column([])
+    assert "parse_status" in df.columns and len(df) == 0
+
+
+def test_supply_edge_weights_empty_and_dedupe():
+    import pandas as pd
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from compute_from_csv import supply_edge_weights
+    empty = pd.DataFrame(columns=["source", "target", "share"])
+    assert len(supply_edge_weights(empty)) == 0
+    dup = pd.DataFrame({"source": ["1101", "1101"], "target": ["2330", "2330"],
+                        "share": ["約 6%", None]})
+    out = supply_edge_weights(dup)
+    assert len(out) == 1 and out["w"].iloc[0] == pytest.approx(0.06)

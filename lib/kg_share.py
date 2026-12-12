@@ -194,7 +194,8 @@ def share_weight(p: ShareParse, *, blank_weight: float = 0.10,
 
 def parse_share_column(values: Iterable) -> pd.DataFrame:
     """Parse a column of raw share values into a DataFrame of structured fields."""
-    return pd.DataFrame([parse_share(v).as_dict() for v in values])
+    cols = list(ShareParse(raw="").as_dict().keys())
+    return pd.DataFrame([parse_share(v).as_dict() for v in values], columns=cols)
 
 
 def median_parsed_share(parsed: pd.DataFrame) -> float:
