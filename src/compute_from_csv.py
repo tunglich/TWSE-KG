@@ -33,6 +33,9 @@ from scipy import sparse
 from sklearn.metrics import f1_score, accuracy_score, roc_auc_score
 from sklearn.linear_model import LogisticRegression
 
+from lib.kg_share import (ShareParse, parse_share_column, share_weight,
+                          median_parsed_share)
+
 warnings.filterwarnings("ignore")
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -97,37 +100,75 @@ def load_csv_filtered(csv_path: Path, tickers: list[str] | None,
     return df.astype(float)
 
 
-def build_kg_matrix(supp_path: Path, comp_path: Path,
-                    ticker_idx: dict[str, int], n: int) -> sparse.csr_matrix:
-    """Build sparse KG adjacency matrix from supply-chain and competition edges."""
-    rows, cols, data = [], [], []
+def supply_edge_weights(supp: pd.DataFrame, *, blank_weight="median",
+                        tier_weights: dict | None = None,
+                        floor: float = 0.05, cap: float = 1.0,
+                        dedupe: str = "max") -> pd.DataFrame:
+    """Parse the free-text ``share`` column and attach an edge weight ``w``.
 
+    Returns ``supp`` with the structured columns from ``lib.kg_share``
+    (share_low/high/mid, approx, estimated, qualifier, tier, parse_status) and
+    ``w``.  ``blank_weight`` is used for blank/unparsed shares: ``"median"``
+    (default) = median of the parsed numeric shares, ``"legacy"`` = 0.5, or a
+    float.  ``dedupe="max"`` keeps one row per (source, target) pair with the
+    largest weight; ``None`` keeps duplicates (csr_matrix would then sum them).
+    """
+    supp = supp.copy()
+    supp["source"] = supp["source"].astype(str).str.strip().str.zfill(4)
+    supp["target"] = supp["target"].astype(str).str.strip().str.zfill(4)
+    col = supp["share"] if "share" in supp.columns else pd.Series([None] * len(supp))
+    parsed = parse_share_column(col.tolist())
+    parsed.index = supp.index
+    if blank_weight == "median":
+        bw = median_parsed_share(parsed)
+    elif blank_weight == "legacy":
+        bw = 0.5
+    else:
+        bw = float(blank_weight)
+    w = [share_weight(ShareParse(**r), blank_weight=bw, tier_weights=tier_weights,
+                      floor=floor, cap=cap)
+         for r in parsed.to_dict("records")]
+    out = pd.concat([supp, parsed.drop(columns=["raw"])], axis=1)
+    out["w"] = w
+    if dedupe == "max":
+        out = (out.sort_values("w", ascending=False)
+                  .drop_duplicates(["source", "target"], keep="first")
+                  .sort_index())
+    return out
+
+
+def build_kg_matrix(supp_path: Path, comp_path: Path,
+                    ticker_idx: dict[str, int], n: int, *,
+                    blank_weight="median", dedupe: str = "max",
+                    competitor_weight: float = -0.3) -> sparse.csr_matrix:
+    """Build sparse KG adjacency matrix from supply-chain and competition edges.
+
+    Supply edge weight = parsed revenue share (see ``supply_edge_weights``);
+    the customer receives w from its supplier and the supplier receives w/2
+    from its customer.
+    """
     supp = pd.read_csv(supp_path, dtype=str, encoding="utf-8-sig")
-    for _, row in supp.iterrows():
-        src = str(row["source"]).strip().zfill(4)
-        tgt = str(row["target"]).strip().zfill(4)
-        if src not in ticker_idx or tgt not in ticker_idx:
-            continue
-        share_str = str(row.get("share", "")).strip()
-        try:
-            w = float(share_str) / 100.0 if share_str not in ("", "nan") else 0.5
-        except ValueError:
-            w = 0.5
-        w = max(0.05, min(1.0, w))
-        i, j = ticker_idx[src], ticker_idx[tgt]
-        # Bidirectional: customer gets upstream signal, supplier gets downstream signal
-        rows += [i, j]; cols += [j, i]; data += [w, w * 0.5]
+    supp = supply_edge_weights(supp, blank_weight=blank_weight, dedupe=dedupe)
+    supp = supp[supp["source"].isin(ticker_idx) & supp["target"].isin(ticker_idx)]
+    supp = supp[supp["source"] != supp["target"]]
+    i = supp["source"].map(ticker_idx).to_numpy()
+    j = supp["target"].map(ticker_idx).to_numpy()
+    w = supp["w"].to_numpy(dtype=float)
+    # Bidirectional: customer gets upstream signal, supplier gets downstream signal
+    rows = [i, j]; cols = [j, i]; data = [w, w * 0.5]
 
     comp = pd.read_csv(comp_path, dtype=str, encoding="utf-8-sig")
-    for _, row in comp.iterrows():
-        src = str(row["source"]).strip().zfill(4)
-        tgt = str(row["target"]).strip().zfill(4)
-        if src not in ticker_idx or tgt not in ticker_idx:
-            continue
-        i, j = ticker_idx[src], ticker_idx[tgt]
-        rows += [i, j]; cols += [j, i]; data += [-0.3, -0.3]
+    cs = comp["source"].astype(str).str.strip().str.zfill(4)
+    ct = comp["target"].astype(str).str.strip().str.zfill(4)
+    keep = cs.isin(ticker_idx) & ct.isin(ticker_idx)
+    ci = cs[keep].map(ticker_idx).to_numpy()
+    cj = ct[keep].map(ticker_idx).to_numpy()
+    cw = np.full(len(ci), competitor_weight)
+    rows += [ci, cj]; cols += [cj, ci]; data += [cw, cw]
 
-    return sparse.csr_matrix((data, (rows, cols)), shape=(n, n))
+    return sparse.csr_matrix((np.concatenate(data),
+                              (np.concatenate(rows), np.concatenate(cols))),
+                             shape=(n, n))
 
 
 def kg_propagate(total_arr: np.ndarray, A: sparse.csr_matrix,

@@ -31,7 +31,7 @@ This directory contains the Taiwan propagation Knowledge Graph (KG) exported fro
 | `source_name` | string | Supplier name |
 | `target` | string | Customer ticker |
 | `target_name` | string | Customer name |
-| `share` | float | Revenue share % (optional) |
+| `share` | string | Revenue share, free text (optional), e.g. `約 50-60% (核心)`, `47.5%`, `重要通路`. Parsed by `lib/kg_share.py` into share_low/high/mid, tier and parse_status; see `docs/kg_share_weights.md` |
 | `via` | string | Product/service description |
 
 ### `competes_with.csv`
